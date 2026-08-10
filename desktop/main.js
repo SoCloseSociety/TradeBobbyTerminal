@@ -15,7 +15,7 @@ const http = require('http');
 //   1) TB_DASH_DIR env var, 2) saved choice (userData/dashboard-path.txt),
 //   3) dev sibling ../dashboard, 4) the known repo path, 5) prompt the user to locate it.
 // The saved-choice + prompt make it survive a repo move (which already broke the crontab once).
-const DEFAULT_REPO_DASH = '/Users/neo/Documents/VsCodeN30/GIT_PUBLIC_SoCloseSociety/TradeBobby/dashboard';
+const DEFAULT_REPO_DASH = path.join(require('os').homedir(), 'Documents', 'VsCodeN30', 'GIT_PUBLIC_SoCloseSociety', 'TradeBobby', 'dashboard');
 function savedPathFile() { return path.join(app.getPath('userData'), 'dashboard-path.txt'); }
 function isDashDir(d) { return d && fs.existsSync(path.join(d, 'manage.sh')); }
 
@@ -91,9 +91,17 @@ function createWindow() {
   win.loadURL(URL);
   win.once('ready-to-show', () => win.show());
   // External links (news sources etc.) open in the real browser, not inside the app.
+  // Allow ONLY our exact loopback origin in-window; hand only http/https out to the OS
+  // (a poisoned feed link like file:// or a custom scheme must never reach openExternal).
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(URL)) { shell.openExternal(url); return { action: 'deny' }; }
-    return { action: 'allow' };
+    let u; try { u = new URL(url); } catch { return { action: 'deny' }; }
+    if (u.origin === URL) return { action: 'allow' };
+    if (u.protocol === 'http:' || u.protocol === 'https:') shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  // Block in-window navigation away from our origin (defense in depth).
+  win.webContents.on('will-navigate', (e, url) => {
+    try { if (new URL(url).origin !== URL) { e.preventDefault(); } } catch { e.preventDefault(); }
   });
   // Close = hide to tray (daemons keep running). Real quit goes through the tray menu.
   win.on('close', e => {

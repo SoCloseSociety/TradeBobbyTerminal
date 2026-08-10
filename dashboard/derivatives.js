@@ -42,7 +42,7 @@ async function forSymbol(sym) {
   const oi = oiNow ? +oiNow.openInterest : null;                      // in base coin
   const oiValue = (oi != null && mark != null) ? oi * mark : null;    // notional $
   const oiSeries = Array.isArray(oiHist) ? oiHist.map(h => +h.sumOpenInterestValue) : [];
-  const oiChangePct = oiSeries.length >= 2 ? ((oiSeries[oiSeries.length - 1] - oiSeries[0]) / oiSeries[0]) * 100 : null;
+  const oiChangePct = (oiSeries.length >= 2 && oiSeries[0] > 0) ? ((oiSeries[oiSeries.length - 1] - oiSeries[0]) / oiSeries[0]) * 100 : null;
   const globalLS = gLS?.[0] ? +gLS[0].longShortRatio : null;         // retail accounts
   const topLS = tLS?.[0] ? +tLS[0].longShortRatio : null;           // smart-money positions
   const takerRatio = takerLS?.[0] ? +takerLS[0].buySellRatio : null; // aggressive flow
@@ -100,8 +100,9 @@ async function run() {
     if (!s) continue;
     if (hl[s.symbol]) {
       s.hl_funding = hl[s.symbol].funding;
-      // Binance vs Hyperliquid funding gap (bps of 8h rate) -- venue positioning divergence.
-      if (s.funding != null && s.hl_funding != null) s.funding_venue_gap = +((s.funding - s.hl_funding) * 10000).toFixed(2);
+      // Binance vs Hyperliquid funding gap (bps). Binance lastFundingRate is per-8h;
+      // Hyperliquid funding from metaAndAssetCtxs is per-1h -> x8 to compare like-for-like.
+      if (s.funding != null && s.hl_funding != null) s.funding_venue_gap = +((s.funding - s.hl_funding * 8) * 10000).toFixed(2);
     }
     bySymbol[s.symbol] = s;
   }
@@ -118,8 +119,9 @@ async function run() {
 }
 
 if (process.argv.includes('--daemon')) {
-  run().catch(e => log('❌ ' + e.message));
-  setInterval(() => run().catch(e => log('❌ ' + e.message)), 60 * 1000);
+  // Recursive schedule (not setInterval): await each cycle so a slow run (8 syms x timeouts)
+  // can't overlap the next and race writes to the same .tmp file.
+  (async function loop() { try { await run(); } catch (e) { log('❌ ' + e.message); } setTimeout(loop, 60 * 1000); })();
 } else {
   run().catch(e => { log('❌ ' + e.message); process.exit(1); });
 }

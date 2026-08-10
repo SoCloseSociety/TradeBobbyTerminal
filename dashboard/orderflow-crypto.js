@@ -20,7 +20,7 @@
 import { writeFileSync, renameSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { mkLogger } from './_log-helper.js';
+import { mkLogger, readJsonSafe } from './_log-helper.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUT = join(__dirname, 'orderflow_crypto.json');
@@ -134,13 +134,13 @@ function classify(flow, book) {
 }
 
 async function run() {
-  const symbols = [];
+  const fresh = [];
   for (const sym of SYMBOLS) {
     const flow = await flowFromKlines(sym).catch(() => null);
     if (!flow) { log(`  ${sym}: no kline data (skipped)`); continue; }
     const book = await obiFromDepth(sym).catch(() => null);
     const cls = classify(flow, book);
-    symbols.push({
+    fresh.push({
       symbol: sym,
       price: flow.price,
       cvd: flow.cvd,
@@ -155,6 +155,11 @@ async function run() {
       notes: cls.notes
     });
   }
+
+  // Last-known-good: if EVERY symbol failed this cycle, keep the previous file's
+  // symbols instead of blanking the /live flow panel (same pattern as derivatives.js).
+  const prev = readJsonSafe(OUT) || {};
+  const symbols = fresh.length ? fresh : (prev.symbols || []);
 
   const bullish = symbols.filter(s => ['BULLISH_FLOW', 'ACCUMULATION'].includes(s.regime)).length;
   const bearish = symbols.filter(s => ['BEARISH_FLOW', 'DISTRIBUTION'].includes(s.regime)).length;
@@ -177,8 +182,12 @@ async function run() {
 }
 
 if (process.argv.includes('--daemon')) {
-  run().catch(e => log('❌ ' + e.message));
-  setInterval(() => run().catch(e => log('❌ ' + e.message)), 60 * 1000); // 60s: fresh CVD for the live view
+  const INTERVAL = 60 * 1000; // 60s: fresh CVD for the live view
+  // Recursive loop (not setInterval): a slow cycle can never overlap the next one.
+  (async function loop() {
+    try { await run(); } catch (e) { log('❌ ' + e.message); }
+    setTimeout(loop, INTERVAL);
+  })();
 } else {
   run().catch(e => { log('❌ ' + e.message); process.exit(1); });
 }

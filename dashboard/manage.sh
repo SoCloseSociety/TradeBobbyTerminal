@@ -32,6 +32,7 @@ DAEMONS=(
   "macro-context"
   "crypto-pulse"
   "derivatives"
+  "liq-model"
   "orderflow-crypto"
   "news-scanner"
   "cot-fetcher"

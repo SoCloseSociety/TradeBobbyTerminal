@@ -24,6 +24,7 @@ DAEMONS=(
   "macro-context.js --daemon"
   "crypto-pulse.js --daemon"
   "derivatives.js --daemon"
+  "liq-model.js --daemon"
   "orderflow-crypto.js --daemon"
   "news-scanner.js --daemon"
   "cot-fetcher.js --daemon"
@@ -53,6 +54,7 @@ fresh_spec() {
     macro-pulse.js)       echo "macro_pulse.json:1800" ;;      # writes every 5m
     crypto-pulse.js)      echo "crypto_pulse.json:1800" ;;
     derivatives.js)       echo "derivatives.json:600" ;;      # writes every 60s
+    liq-model.js)         echo "liq_model.json:600" ;;        # writes every 60s
     orderflow-crypto.js)  echo "orderflow_crypto.json:1800" ;;
     currency-strength.js) echo "currency_strength.json:1800" ;;
     onchain-btc.js)       echo "onchain_btc.json:3600" ;;

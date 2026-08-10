@@ -140,8 +140,9 @@ function run() {
 
 // --daemon: regenerate daily (replaces the old crontab entry that broke when the repo moved).
 if (process.argv.includes('--daemon')) {
-  run();
-  setInterval(run, 24 * 60 * 60 * 1000);
+  // Crash-guard: one throw (e.g. writeFileSync failure) must not kill the daemon.
+  try { run(); } catch (e) { log('❌ ' + e.message); }
+  setInterval(() => { try { run(); } catch (e) { log('❌ ' + e.message); } }, 24 * 60 * 60 * 1000);
 } else {
   run();
 }

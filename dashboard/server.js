@@ -1,6 +1,6 @@
 // TradeBobby Dashboard v2 — with tooltips, feedback, manual trades
 import express from 'express';
-import { readFileSync, writeFileSync, existsSync, statSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, statSync, renameSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -18,6 +18,21 @@ process.on('uncaughtException', (err) => {
 });
 
 const app = express();
+app.disable('x-powered-by');
+// The dashboard is localhost-only with no auth. Loopback binding does NOT stop the user's own
+// browser: a malicious page (or a DNS-rebinding attack) can hit http://localhost:3333. Reject
+// any request whose Host header isn't our own loopback origin -- kills DNS rebinding -- and
+// require a same-origin marker on mutating routes to block cross-site fire-and-forget POSTs.
+const ALLOWED_HOSTS = new Set(['localhost:3333', '127.0.0.1:3333', 'localhost', '127.0.0.1']);
+app.use((req, res, next) => {
+  if (!ALLOWED_HOSTS.has(String(req.headers.host || ''))) return res.status(403).type('text').send('bad host');
+  if (req.method === 'POST') {
+    // same-origin browser requests send sec-fetch-site: same-origin; cross-site pages can't set it.
+    const sfs = req.headers['sec-fetch-site'];
+    if (sfs && sfs !== 'same-origin' && sfs !== 'none') return res.status(403).type('text').send('cross-site blocked');
+  }
+  next();
+});
 app.use(express.json({ limit: '32kb' }));
 
 const SCAN_PATH = join(__dirname, 'last_scan.json');
@@ -31,7 +46,9 @@ function readJSON(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
 }
 function writeJSON(path, data) {
-  writeFileSync(path, JSON.stringify(data, null, 2));
+  // Atomic: tmp + rename, so a concurrent reader never sees a half-written file.
+  writeFileSync(path + '.tmp', JSON.stringify(data, null, 2));
+  renameSync(path + '.tmp', path);
 }
 
 // Init files if needed
@@ -131,6 +148,11 @@ app.get('/api/trade-brief', (req, res) => {
 // Crypto futures microstructure (funding, OI, long/short, taker) -- from derivatives.js daemon.
 app.get('/api/derivatives', (req, res) => {
   res.json(readJSON(join(__dirname, 'derivatives.json')) || { symbols: {}, note: 'Run: node derivatives.js' });
+});
+
+// Estimated liquidation ZONES (Coinglass-style, modeled from Binance OI x leverage cohorts).
+app.get('/api/liq-model', (req, res) => {
+  res.json(readJSON(join(__dirname, 'liq_model.json')) || { symbols: {}, note: 'Run: node liq-model.js' });
 });
 
 // Inline SVG favicon (was a 404). Candlestick glyph on the dark theme bg.
@@ -253,6 +275,7 @@ app.post('/api/feedback', (req, res) => {
     source: body.source || 'USER',
     timestamp: new Date().toISOString()
   });
+  if (fb.notes.length > 200) fb.notes = fb.notes.slice(-200); // cap: keep most recent 200
   writeJSON(FEEDBACK_PATH, fb);
   res.json({ ok: true, count: fb.notes.length });
 });
@@ -1167,7 +1190,7 @@ function renderCmdResults(q) {
     matches.forEach(i => {
       results.push({
         label: '📰 ' + escT(i.title).substring(0, 80),
-        sub: '['+i.category+'] ' + new Date(i.pubDate).toLocaleString(),
+        sub: '['+escT(i.category)+'] ' + new Date(i.pubDate).toLocaleString(),
         action: () => { if (i.link) window.open(i.link, '_blank'); document.getElementById('cmdPalette').style.display='none'; }
       });
     });
@@ -2276,11 +2299,11 @@ async function renderEarnings() {
       const symCol = ev.is_mag7 ? 'amber' : 'cyan';
       const ly = ev.last_year_eps;
       const fcst = ev.eps_forecast;
-      html += '<tr><td class="muted">'+ev.date.substring(5)+'</td>'
+      html += '<tr><td class="muted">'+escT(ev.date).substring(5)+'</td>'
         + '<td class="'+tCol+'" style="font-size:9px;">'+t+'</td>'
-        + '<td class="'+symCol+'"><strong>'+ev.symbol+'</strong>'+(ev.is_mag7?' 🔥':'')+'</td>'
-        + '<td>'+fcst+'</td>'
-        + '<td class="muted" style="font-size:9px;">'+(ly||'—')+'</td></tr>';
+        + '<td class="'+symCol+'"><strong>'+escT(ev.symbol)+'</strong>'+(ev.is_mag7?' 🔥':'')+'</td>'
+        + '<td>'+escT(fcst)+'</td>'
+        + '<td class="muted" style="font-size:9px;">'+escT(ly||'—')+'</td></tr>';
     });
     html += '</table>';
     el.innerHTML = html;
@@ -2960,7 +2983,7 @@ async function renderCatalyst() {
       const animate = urgent ? 'animation:flash 1.2s infinite;' : '';
       bar.style.cssText = 'display:flex;background:#0f0f0f;border-bottom:1px solid '+urgencyCol+';padding:5px 14px;font-size:11px;align-items:center;gap:12px;justify-content:center;'+animate;
       bar.innerHTML = '<span style="color:'+urgencyCol+';font-weight:bold;">⏱ NEXT CATALYST T-' + t + '</span>'
-        + '<span style="color:var(--amber);font-weight:bold;">'+next.name+'</span>'
+        + '<span style="color:var(--amber);font-weight:bold;">'+escT(next.name)+'</span>'
         + '<span class="muted">' + new Date(next.datetime).toUTCString().substring(5, 22) + '</span>'
         + '<span style="color:var(--cyan);">→ '+(next.affects||[]).join(', ')+'</span>';
     };
@@ -3229,7 +3252,7 @@ async function loadCalendar() {
       const col = e.impact === 'HIGH' ? 'red' : e.impact === 'MEDIUM' ? 'orange' : 'muted';
       html += '<div style="border-left:2px solid var(--' + (e.impact==='HIGH'?'red':e.impact==='MEDIUM'?'orange':'faint') + ');padding:3px 6px;margin-bottom:2px;font-size:10px;">'
         + '<div style="display:flex;justify-content:space-between;">'
-        + '<span class="' + col + '" style="font-weight:bold;">' + e.name + '</span>'
+        + '<span class="' + col + '" style="font-weight:bold;">' + escT(e.name) + '</span>'
         + '<span class="amber" style="font-size:9px;">T-' + when + '</span>'
         + '</div>'
         + '<div class="muted" style="font-size:9px;">' + dt.toUTCString().substring(5, 22) + ' · ' + (e.affects||[]).join(',') + '</div>'
@@ -3708,6 +3731,16 @@ const LIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
   }
   // ── derivatives ribbon + funding countdown + radar (from /api/derivatives) ──
   var DERIV={},fundNextTs=null;
+  // Estimated liquidation zones for the current symbol (drawn on the chart by drawChart).
+  var LIQMODEL={bands:[],mid:0};
+  async function loadLiqModel(){
+    try{
+      var d=await fetch('/api/liq-model').then(function(r){return r.json();});
+      var s=(d.symbols||{})[cur];
+      LIQMODEL=s&&s.bands?s:{bands:[],mid:0};
+      // quick text read into the flow-notes area is handled elsewhere; just refresh the chart layer
+    }catch(e){ LIQMODEL={bands:[],mid:0}; }
+  }
   function fundColor(annual){ if(annual==null)return '#6b7785'; if(annual>30)return '#ff4646'; if(annual>10)return '#ffc14d'; if(annual<-10)return '#3fd0ff'; if(annual<0)return '#7ee0ff'; return '#28dc78'; }
   async function loadDerivs(){
     try{
@@ -3808,6 +3841,19 @@ const LIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
       ctx.font='10px ui-monospace,monospace';ctx.textBaseline='middle';ctx.textAlign='left';
       for(var g=0;g<=4;g++){var pr=hi-range*g/4;var yy=yOf(pr);ctx.strokeStyle='rgba(255,255,255,0.05)';ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(plotW,yy);ctx.stroke();ctx.fillStyle='#6b7785';ctx.fillText(pr.toFixed(pp(pr)),plotW+6,yy);}
       var n=cs.length,cw=plotW/n,bw=Math.max(1,cw*0.6);
+      // ── Liquidation zones (estimated from Binance OI x leverage cohorts, /api/liq-model) ──
+      // Drawn UNDER candles: red bands below price = long-liq magnets, green above = short-liq.
+      if(LIQMODEL.bands&&LIQMODEL.bands.length){var maxB=LIQMODEL.bands[0].usd||1;
+        for(var bi=0;bi<LIQMODEL.bands.length;bi++){var bd=LIQMODEL.bands[bi];
+          if(bd.hi<lo||bd.lo>hi)continue;
+          var by1=yOf(Math.min(bd.hi,hi)),by2=yOf(Math.max(bd.lo,lo));
+          var ba=0.04+0.26*(bd.usd/maxB);
+          ctx.fillStyle=(bd.side==='long')?'rgba(255,70,70,'+ba+')':'rgba(40,220,120,'+ba+')';
+          ctx.fillRect(0,by1,plotW,Math.max(1.5,by2-by1));
+          if(bd.rank>=0.35){ctx.fillStyle=(bd.side==='long')?'rgba(255,150,150,.8)':'rgba(150,255,190,.8)';ctx.font='8px ui-monospace,monospace';ctx.textAlign='right';
+            ctx.fillText('$'+(bd.usd>=1e9?(bd.usd/1e9).toFixed(1)+'B':bd.usd>=1e6?(bd.usd/1e6).toFixed(0)+'M':(bd.usd/1e3).toFixed(0)+'K'),plotW-3,(by1+by2)/2-1);ctx.textAlign='left';}
+        }
+      }
       // Volume bars: bottom 14% of the price pane, drawn first so candles overlay them
       var vmax=0;for(var i=0;i<n;i++){if(cs[i].v>vmax)vmax=cs[i].v;}
       if(vmax>0){for(var i=0;i<n;i++){var vc=cs[i];var vh=(vc.v/vmax)*plotH*0.14;
@@ -3858,7 +3904,8 @@ const LIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
     TAPE=[];sessDelta=0;whaleB=0;whaleS=0;WMARKS=[];tapeDirty=true;LIQS=[];liqDirty=true;OBI=[];
     _depthBusy=false; // let the new symbol's depth load immediately instead of waiting on the old in-flight fetch
     var hm=document.getElementById('heatmap');if(hm)hm.__last=null;
-    renderSess();renderLiqs();startStream();drawChart();refresh();loadDerivs();
+    LIQMODEL={bands:[],mid:0}; // clear old zones until the new symbol's model loads
+    renderSess();renderLiqs();startStream();drawChart();refresh();loadDerivs();loadLiqModel();
   }
   function stat(l,v,c){return '<div class="s"><span class="sl">'+l+'</span><span class="sv '+(c||'')+'">'+v+'</span></div>';}
   function regCol(r){r=r||'';return (r.indexOf('BULL')>=0||r==='ACCUMULATION')?'g':(r.indexOf('BEAR')>=0||r==='DISTRIBUTION')?'r':'y';}
@@ -3892,6 +3939,7 @@ const LIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
     _depthBusy=true;
     try{
       var d=await fetch('/api/orderflow-depth?symbol='+cur).then(function(r){return r.json();});
+      if(d.symbol&&d.symbol!==cur)return; // stale: symbol switched while this fetch was in flight
       var el=document.getElementById('heatmap');
       if(!d.levels||!d.levels.length){el.innerHTML='<div class="muted">no depth ('+(d.error||'')+')</div>';return;}
       var h='',prev=null;
@@ -4002,7 +4050,7 @@ const LIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
     loadDerivs();
     var rt;window.addEventListener('resize',function(){clearTimeout(rt);rt=setTimeout(function(){drawChart();drawObi();},150);});
     var timers=[];
-    function startTimers(){if(timers.length)return;timers=[setInterval(drawChart,5000),setInterval(loadDepth,6000),setInterval(loadTape,2000),setInterval(loadFlow,12000),setInterval(loadDerivs,20000)];}
+    function startTimers(){if(timers.length)return;timers=[setInterval(drawChart,5000),setInterval(loadDepth,6000),setInterval(loadTape,2000),setInterval(loadFlow,12000),setInterval(loadDerivs,20000),setInterval(loadLiqModel,30000)];}
     function stopTimers(){for(var i=0;i<timers.length;i++)clearInterval(timers[i]);timers=[];}
     startTimers();
     document.addEventListener('visibilitychange',function(){if(document.hidden){stopTimers();}else{refresh();drawChart();loadDerivs();startTimers();}});
@@ -4012,7 +4060,10 @@ const LIVE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 // ── Live order-book liquidity heatmap (REAL Binance depth, fetched on-demand) ──
 // Shared helpers for the live Binance-proxy endpoints: strict symbol shape + fetch timeout
 // (no hung sockets piling up under the /live page's 2-4s polling).
-const OF_SYM = s => /^[A-Z0-9]{5,12}$/.test(s);
+// Whitelist, not just a shape check: the /live page only ever uses these 8. This bounds the
+// per-symbol WebSocket/cache Maps so a drive-by page can't loop arbitrary symbols to exhaust fds.
+const OF_WATCHLIST = new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT']);
+const OF_SYM = s => OF_WATCHLIST.has(s);
 const ofFetch = u => fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(9000) });
 // Depth needs a longer budget: the Binance order book takes ~5-7s from this region and 9s
 // clipped it intermittently. 13s comfortably clears the observed worst case.

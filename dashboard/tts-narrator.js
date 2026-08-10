@@ -78,9 +78,10 @@ function run() {
 }
 
 if (process.argv.includes('--daemon')) {
-  run();
+  // Crash-guard: one throw must not kill the daemon.
+  try { run(); } catch (e) { log('❌ ' + e.message); }
   // Every 2 hours
-  setInterval(run, 2 * 3600 * 1000);
+  setInterval(() => { try { run(); } catch (e) { log('❌ ' + e.message); } }, 2 * 3600 * 1000);
 } else {
   // One-shot: speak regardless of session
   const txt = buildNarrative();

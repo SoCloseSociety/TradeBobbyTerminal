@@ -14,6 +14,7 @@ dashboard/pending_alerts.json
 dashboard/macro_pulse.json
 dashboard/crypto_pulse.json
 dashboard/derivatives.json
+dashboard/liq_model.json
 dashboard/cot.json
 dashboard/news_feed.json
 dashboard/onchain_btc.json
